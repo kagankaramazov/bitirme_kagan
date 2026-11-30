@@ -1,0 +1,16 @@
+<root BTCPP_format="4" main_tree_to_execute="StoreMission">
+  <BehaviorTree ID="StoreMission">
+    <ReactiveFallback>
+      <Sequence name="InterruptDialogue">
+        <HasInterruption/>
+        <AnswerInterruption/>
+      </Sequence>
+      <Sequence name="GuideCustomer">
+        <Welcome/>
+        <DescribeRoute/>
+        <FollowRoute/>
+        <Arrive/>
+      </Sequence>
+    </ReactiveFallback>
+  </BehaviorTree>
+</root>
