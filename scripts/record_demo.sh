@@ -11,7 +11,7 @@ mkdir -p "$output"
 if [[ ${1:-} == --headless ]]; then
     ros2 launch store_robot store.launch.py >"$output/gazebo-headless.log" 2>&1 &
     simulation=$!
-    trap 'kill -INT "$simulation" 2>/dev/null || true; wait "$simulation" || true' EXIT
+    trap 'kill -TERM "$simulation" 2>/dev/null || true; wait "$simulation" || true' EXIT
     python3 scripts/demo_scenario.py | tee "$output/headless-test.txt"
     exit
 fi
