@@ -10,9 +10,10 @@ from std_msgs.msg import String
 
 
 class Speech(Node):
-    def __init__(self):
+    def __init__(self, on_audio=None):
         super().__init__('store_speech')
         self.player = None
+        self.on_audio = on_audio
         self.subscription = self.create_subscription(String, '/store/speech', self.speak, 10)
 
     def stop(self):
@@ -23,8 +24,12 @@ class Speech(Node):
     def speak(self, message):
         self.stop()
         if not message.data:
+            if self.on_audio is not None:
+                self.on_audio(b'')
             return
         wav = subprocess.check_output(['espeak-ng', '--stdout', '-v', 'tr', '-s', '150', message.data])
+        if self.on_audio is not None:
+            self.on_audio(wav)
         with tempfile.TemporaryFile() as audio:
             audio.write(wav)
             audio.seek(0)

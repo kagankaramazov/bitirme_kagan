@@ -14,6 +14,7 @@
 #include "rclcpp/rclcpp.hpp"
 #include "std_msgs/msg/string.hpp"
 #include "std_srvs/srv/trigger.hpp"
+#include "tf2_msgs/msg/tf_message.hpp"
 
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
@@ -27,7 +28,22 @@ struct Point {
   double y;
 };
 
+struct TrackedPose {
+  Point position;
+  double yaw;
+  Clock::time_point time;
+};
+
+double yawOf(const geometry_msgs::msg::Quaternion &q) {
+  return std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+}
+
 constexpr std::array<Point, 3> kRoute{{{6.4, 0.0}, {6.4, 4.1}, {4.5, 4.1}}};
+constexpr double kCruiseSpeed = 0.7;
+constexpr double kSlowDistance = 1.8;
+constexpr double kStopDistance = 0.95;
+constexpr double kPathHalfWidth = 0.65;
+constexpr double kClearanceMargin = 0.15;
 enum class Phase { Greeting, Directions, Navigation, Arrival };
 
 class Mission;
@@ -86,10 +102,11 @@ class Mission : public rclcpp::Node {
         "/odom", 10, [this](nav_msgs::msg::Odometry::ConstSharedPtr message) {
           const auto &pose = message->pose.pose;
           position_ = {pose.position.x, pose.position.y};
-          const auto &q = pose.orientation;
-          yaw_ = std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+          yaw_ = yawOf(pose.orientation);
           odom_time_ = Clock::now();
         });
+    robot_pose_sub_ = trackPose("/store/ground_truth", robot_pose_);
+    customer_pose_sub_ = trackPose("/store/customer_pose", customer_pose_);
     barge_in_ = create_subscription<std_msgs::msg::String>(
         "/store/barge_in", 10, [this](std_msgs::msg::String::ConstSharedPtr message) {
           if (active_ && !interruption_ && !message->data.empty()) {
@@ -164,6 +181,12 @@ class Mission : public rclcpp::Node {
       return Status::SUCCESS;
     }
 
+    const double speed_limit = customerSpeedLimit();
+    if (speed_limit == 0.0) {
+      stopRobot();
+      return Status::RUNNING;
+    }
+
     const auto &goal = kRoute[waypoint_];
     const double dx = goal.x - position_.x;
     const double dy = goal.y - position_.y;
@@ -178,7 +201,7 @@ class Mission : public rclcpp::Node {
     geometry_msgs::msg::Twist command;
     command.angular.z = std::clamp(2.4 * turn, -1.5, 1.5);
     if (std::abs(turn) < 0.22) {
-      command.linear.x = std::clamp(distance, 0.12, 0.7);
+      command.linear.x = std::min(std::clamp(distance, 0.12, kCruiseSpeed), speed_limit);
     }
     velocity_->publish(command);
     return Status::RUNNING;
@@ -201,7 +224,9 @@ class Mission : public rclcpp::Node {
     stopRobot();
     speak("");
     const std::string phase = phase_ == Phase::Navigation
-        ? "Hareket durdu, rota konumu korundu." : "Robotun konuşması kesildi.";
+        ? "Hareket durdu, rota konumu korundu. Ara hedef: " +
+              std::to_string(waypoint_ + 1) + "/" + std::to_string(kRoute.size())
+        : "Robotun konuşması kesildi.";
     report("BARGE_IN", phase);
   }
 
@@ -215,6 +240,60 @@ class Mission : public rclcpp::Node {
   void clearInterruption() { interruption_.reset(); }
 
  private:
+  using PoseMessage = tf2_msgs::msg::TFMessage;
+  enum class Yield { Clear, Slowing, Stopped };
+
+  rclcpp::Subscription<PoseMessage>::SharedPtr trackPose(
+      const char *topic, std::optional<TrackedPose> &pose) {
+    return create_subscription<PoseMessage>(topic, 10, [&pose](PoseMessage::ConstSharedPtr message) {
+      // Both Gazebo pose publishers are configured to return only their model pose.
+      if (!message->transforms.empty()) {
+        const auto &transform = message->transforms.front().transform;
+        pose = TrackedPose{{transform.translation.x, transform.translation.y},
+                           yawOf(transform.rotation), Clock::now()};
+      }
+    });
+  }
+
+  double customerSpeedLimit() {
+    const auto now = Clock::now();
+    if (!robot_pose_ || !customer_pose_ || now - robot_pose_->time >= 1s ||
+        now - customer_pose_->time >= 1s) {
+      return 0.0;
+    }
+    const double dx = customer_pose_->position.x - robot_pose_->position.x;
+    const double dy = customer_pose_->position.y - robot_pose_->position.y;
+    const double cos_yaw = std::cos(robot_pose_->yaw);
+    const double sin_yaw = std::sin(robot_pose_->yaw);
+    const double ahead = dx * cos_yaw + dy * sin_yaw;
+    const double lateral = std::abs(dy * cos_yaw - dx * sin_yaw);
+    // Wait for extra clearance before restarting to avoid stop/start oscillation.
+    const double margin = yield_ == Yield::Stopped ? kClearanceMargin : 0.0;
+    const bool in_path = ahead >= 0.0 && lateral < kPathHalfWidth + margin;
+    if (in_path && ahead <= kStopDistance + margin) {
+      if (yield_ != Yield::Stopped) {
+        yield_ = Yield::Stopped;
+        report("YIELD_STOP", "Müşteri yolun önünde. Robot durdu.");
+      }
+      return 0.0;
+    }
+    if (yield_ == Yield::Stopped) {
+      report("YIELD_RESUMED", "Yol açıldı. Aynı ara hedef: " +
+          std::to_string(waypoint_ + 1) + "/" + std::to_string(kRoute.size()));
+      yield_ = Yield::Clear;
+    }
+    if (in_path && ahead < kSlowDistance) {
+      if (yield_ != Yield::Slowing) {
+        report("YIELD_SLOW", "Müşteri koridorda. Robot yavaşlıyor.");
+        yield_ = Yield::Slowing;
+      }
+      const double fraction = (ahead - kStopDistance) / (kSlowDistance - kStopDistance);
+      return std::clamp(kCruiseSpeed * fraction, 0.18, kCruiseSpeed);
+    }
+    yield_ = Yield::Clear;
+    return kCruiseSpeed;
+  }
+
   bool freshOdometry() const {
     return odom_time_ && Clock::now() - *odom_time_ < 1s;
   }
@@ -223,6 +302,8 @@ class Mission : public rclcpp::Node {
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr status_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr speech_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_;
+  rclcpp::Subscription<PoseMessage>::SharedPtr robot_pose_sub_;
+  rclcpp::Subscription<PoseMessage>::SharedPtr customer_pose_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr barge_in_;
   rclcpp::Service<Trigger>::SharedPtr guide_;
   rclcpp::TimerBase::SharedPtr timer_;
@@ -230,9 +311,12 @@ class Mission : public rclcpp::Node {
   Point position_{};
   double yaw_ = 0.0;
   std::optional<Clock::time_point> odom_time_;
+  std::optional<TrackedPose> robot_pose_;
+  std::optional<TrackedPose> customer_pose_;
   std::optional<std::string> interruption_;
   std::array<bool, 4> spoken_{};
   Phase phase_ = Phase::Greeting;
+  Yield yield_ = Yield::Clear;
   std::size_t waypoint_ = 0;
   bool ready_ = false;
   bool active_ = false;

@@ -13,3 +13,12 @@
   ros_type_name: tf2_msgs/msg/TFMessage
   gz_type_name: gz.msgs.Pose_V
   direction: GZ_TO_ROS
+- ros_topic_name: /store/customer_pose
+  gz_topic_name: /model/customer/pose
+  ros_type_name: tf2_msgs/msg/TFMessage
+  gz_type_name: gz.msgs.Pose_V
+  direction: GZ_TO_ROS
+- service_name: /world/electronics_store/set_pose
+  ros_type_name: ros_gz_interfaces/srv/SetEntityPose
+  gz_req_type_name: gz.msgs.Pose
+  gz_rep_type_name: gz.msgs.Boolean

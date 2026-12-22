@@ -92,6 +92,43 @@
       </link>
     </model>
 
+    <model name="customer">
+      <static>true</static>
+      <pose>7.75 3.10 0 0 0 3.14159</pose>
+      <link name="body">
+        <collision name="body">
+          <pose>0 0 0.83 0 0 0</pose>
+          <geometry><cylinder><radius>0.21</radius><length>1.66</length></cylinder></geometry>
+        </collision>
+        <visual name="jacket">
+          <pose>0 0 1.10 0 0 0</pose>
+          <geometry><box><size>0.23 0.39 0.51</size></box></geometry>
+          <material><ambient>0.24 0.20 0.55 1</ambient><diffuse>0.41 0.32 0.90 1</diffuse></material>
+        </visual>
+        <visual name="head">
+          <pose>0 0 1.51 0 0 0</pose>
+          <geometry><sphere><radius>0.14</radius></sphere></geometry>
+          <material><ambient>0.78 0.51 0.32 1</ambient><diffuse>0.94 0.68 0.45 1</diffuse></material>
+        </visual>
+        <visual name="left_leg">
+          <pose>0 0.10 0.46 0 0 0</pose>
+          <geometry><box><size>0.16 0.15 0.78</size></box></geometry>
+          <material><ambient>0.12 0.15 0.25 1</ambient><diffuse>0.19 0.23 0.37 1</diffuse></material>
+        </visual>
+        <visual name="right_leg">
+          <pose>0 -0.10 0.46 0 0 0</pose>
+          <geometry><box><size>0.16 0.15 0.78</size></box></geometry>
+          <material><ambient>0.12 0.15 0.25 1</ambient><diffuse>0.19 0.23 0.37 1</diffuse></material>
+        </visual>
+      </link>
+      <plugin filename="gz-sim-pose-publisher-system" name="gz::sim::systems::PosePublisher">
+        <publish_link_pose>false</publish_link_pose>
+        <publish_model_pose>true</publish_model_pose>
+        <use_pose_vector_msg>true</use_pose_vector_msg>
+        <update_frequency>20</update_frequency>
+      </plugin>
+    </model>
+
     <model name="store_robot">
       <pose>0 0 0.14 0 0 0</pose>
       <link name="chassis">
